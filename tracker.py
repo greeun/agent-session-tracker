@@ -5723,13 +5723,50 @@ def _fulltext_snippet(meta: SessionMeta, regex: "re.Pattern[str]") -> str | None
     return None
 
 
+# Set by `FulltextScan._start_pool` just before its pool forks, so every
+# worker inherits it (an Event cannot be pickled into a task's arguments).
+_FULLTEXT_CANCEL = None
+
+
+def _fulltext_chunk(args: "tuple[list, re.Pattern]") -> list:
+    """Pool worker for `FulltextScan`: `[(sid, snippet)]` for the matches in
+    one chunk of sessions. Never raises — a worker must stay silent under
+    curses. Stops between sessions once the scan's cancel event is set."""
+    metas, regex = args
+    cancel = _FULLTEXT_CANCEL
+    out = []
+    for meta in metas:
+        if cancel is not None and cancel.is_set():
+            break
+        try:
+            snip = _fulltext_snippet(meta, regex)
+        except Exception:
+            snip = None
+        if snip is not None:
+            out.append((meta.session_id, snip))
+    return out
+
+
 class FulltextScan:
     """Incremental TUI full-text search (`/` → Tab).
 
     `step()` scans sessions until a time budget runs out, so the main loop can
     repaint between slices and rows appear as they match instead of after the
     whole collection is read. `hits` is the live dict the list renders from;
-    sessions are scanned in the order given (the list's newest-first order)."""
+    sessions are scanned in the order given (the list's newest-first order).
+
+    With enough sessions (`_index_workers`, so `AST_JOBS` applies) the scan
+    runs in forked workers instead: the sessions are cut into small chunks so
+    results still stream, and `step()` only collects the chunks that finished
+    within its budget, keeping the UI responsive. A scan that is abandoned
+    (Esc, a new Tab) must be `close()`d: it cancels queued chunks and sets
+    the cancel event the running ones check between sessions (terminating
+    the workers instead hung the executor at exit on Python 3.9), and
+    `cmd_pick` calls `close_all()` when the TUI exits — otherwise the
+    interpreter would wait for every queued chunk before it could quit."""
+
+    _CHUNKS_PER_WORKER = 8
+    _open: "set" = set()     # scans with a live pool, for close_all()
 
     def __init__(self, sessions: list[SessionMeta], query: str) -> None:
         self.regex = compile_query(query, case_insensitive=True)
@@ -5737,16 +5774,46 @@ class FulltextScan:
         self.total = len(self.sessions)
         self.pos = 0
         self.hits: dict[str, str] = {}
+        self._pool = None
+        self._pending: "dict | None" = None   # future -> chunk size
+        self._cancel = None
+        self._started = False
 
     @property
     def done(self) -> bool:
         return self.pos >= self.total
+
+    def _start_pool(self) -> None:
+        self._started = True
+        workers = _index_workers(self.total)
+        if not workers:
+            return
+        try:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            global _FULLTEXT_CANCEL
+            ctx = multiprocessing.get_context("fork")
+            self._cancel = _FULLTEXT_CANCEL = ctx.Event()
+            pool = ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
+            size = max(1, self.total // (workers * self._CHUNKS_PER_WORKER))
+            pending = {}
+            for k in range(0, self.total, size):
+                chunk = self.sessions[k:k + size]
+                pending[pool.submit(_fulltext_chunk, (chunk, self.regex))] = len(chunk)
+        except Exception:
+            return
+        self._pool, self._pending = pool, pending
+        FulltextScan._open.add(self)
 
     def step(self, budget_s: float = 0.05, clock=None) -> bool:
         """Scan at least one session, then keep going until `budget_s` has
         passed. Returns True once every session has been scanned."""
         import time
         clock = clock or time.monotonic
+        if not self._started:
+            self._start_pool()
+        if self._pending is not None:
+            return self._step_pool(budget_s)
         deadline = clock() + budget_s
         while not self.done:
             meta = self.sessions[self.pos]
@@ -5757,6 +5824,44 @@ class FulltextScan:
             if clock() >= deadline:
                 break
         return self.done
+
+    def _step_pool(self, budget_s: float) -> bool:
+        from concurrent.futures import FIRST_COMPLETED, wait
+        try:
+            finished, _ = wait(list(self._pending), timeout=budget_s,
+                               return_when=FIRST_COMPLETED)
+        except Exception:
+            finished = set()
+        for fut in finished:
+            n = self._pending.pop(fut)
+            self.pos += n
+            try:
+                for sid, snip in fut.result():
+                    self.hits[sid] = snip
+            except Exception:
+                pass    # a dead worker loses its chunk's hits, never the UI
+        if not self._pending:
+            self.pos = self.total
+            self.close()
+        return self.done
+
+    def close(self) -> None:
+        """Stop the worker pool, if any, cancelling chunks not yet started."""
+        pool, self._pool = self._pool, None
+        FulltextScan._open.discard(self)
+        if pool is None:
+            return
+        if self._cancel is not None:
+            self._cancel.set()
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
+    @classmethod
+    def close_all(cls) -> None:
+        for scan in list(cls._open):
+            scan.close()
 
     def progress(self) -> str:
         return f"{progress_pct(self.pos, self.total)}% ({self.pos}/{self.total})"
@@ -7658,6 +7763,8 @@ def _pick_ui(stdscr, sessions_ref: list[SessionMeta], cwd_filter: str | None,
                 else:
                     # Rows appear as they match: the main loop advances the
                     # scan between keypresses (see `fts.step` above).
+                    if fts is not None:
+                        fts.close()
                     fts = FulltextScan(sessions, query)
                     search_query = query
                     search_hits = fts.hits
@@ -7805,6 +7912,8 @@ def _pick_ui(stdscr, sessions_ref: list[SessionMeta], cwd_filter: str | None,
                 query = ""
                 search_query = ""
                 search_hits = None
+                if fts is not None:
+                    fts.close()
                 fts = None
                 sel = 0
                 top = 0
@@ -8111,6 +8220,10 @@ def cmd_pick(args: argparse.Namespace) -> int:
                        device_view)
     except KeyboardInterrupt:
         pass
+    finally:
+        # A Tab scan still running when the TUI quits would otherwise keep
+        # the interpreter alive until its queued chunks finish.
+        FulltextScan.close_all()
     # The TUI handles Enter by spawning a new terminal window, so we don't
     # need to exec `claude` from this process — we just return after the
     # user quits with Esc.

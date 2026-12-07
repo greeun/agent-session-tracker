@@ -273,3 +273,64 @@ class TestWalkFiles(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestParallelResume(_Base):
+    def test_appends_resume_through_the_pool(self):
+        paths = []
+        for i in range(8):
+            p = self.proj / f"{i:08d}-0000-0000-0000-000000000000.jsonl"
+            p.write_text(_claude("user", "2026-06-01T00:00:00Z", f"q{i}"),
+                         encoding="utf-8")
+            paths.append(p)
+        os.environ["AST_JOBS"] = "3"
+        tk.load_all_sessions()
+        for i, p in enumerate(paths):
+            with p.open("a", encoding="utf-8") as f:
+                for k in range(i + 1):
+                    f.write(_claude("assistant", f"2026-06-01T00:01:{k:02d}Z",
+                                    f"https://github.com/o/r/pull/{k + 1}"))
+        rows = {m.path: m for m in tk.load_all_sessions()}
+        for p in paths:
+            self.assertEqual(self._fields(rows[p]), self._fields(self._reference(p)))
+            self.assertIn("resume", self._entries()[str(p)])
+
+
+class TestParallelFulltextScan(_Base):
+    def _metas(self):
+        metas = []
+        for i in range(20):
+            p = self.proj / f"{i:08d}-0000-0000-0000-000000000000.jsonl"
+            p.write_text(_claude("user", "2026-06-01T00:00:00Z",
+                                 "needle" if i % 4 == 0 else "hay"),
+                         encoding="utf-8")
+            metas.append(tk.load_session_meta(p))
+        return metas
+
+    def _run(self, metas, jobs):
+        os.environ["AST_JOBS"] = jobs
+        scan = tk.FulltextScan(metas, "needle")
+        for _ in range(2000):
+            if scan.step(budget_s=0.05):
+                break
+        self.assertTrue(scan.done)
+        self.assertEqual(scan.pos, scan.total)
+        return scan
+
+    def test_pool_finds_what_the_sequential_scan_finds(self):
+        metas = self._metas()
+        seq = self._run(metas, "1")
+        par = self._run(metas, "3")
+        self.assertIsNone(seq._pending)
+        self.assertIsNotNone(par._pending)       # the pool path really ran
+        self.assertEqual(par.hits, seq.hits)
+        self.assertEqual(len(par.hits), 5)
+        self.assertNotIn(par, tk.FulltextScan._open)
+
+    def test_close_all_stops_an_abandoned_scan(self):
+        os.environ["AST_JOBS"] = "3"
+        scan = tk.FulltextScan(self._metas(), "needle")
+        scan.step(budget_s=0.0)
+        tk.FulltextScan.close_all()
+        self.assertIsNone(scan._pool)
+        self.assertEqual(tk.FulltextScan._open, set())

@@ -263,6 +263,24 @@ threshold and `AST_JOBS`, with the same fork-only `ProcessPoolExecutor`.
 `ex.map` keeps `files` order, which `dedupe_sessions` needs. Measured over
 2,513 transcripts: 26.6s → 4.1s, identical hits.
 
+The TUI's Tab scan (`FulltextScan`) has its own loop and gets the same pool:
+past the `_index_workers` threshold, `_start_pool()` submits the sessions as
+`_CHUNKS_PER_WORKER` chunks per worker to `_fulltext_chunk`, and `step()`
+only collects the futures that finish within its budget, so rows still stream
+in between keypresses (2,483 sessions: 9.0s → 1.6s, identical hits). A scan
+with a live pool sits in `FulltextScan._open`; Esc and a new Tab `close()` it,
+and `cmd_pick` calls `close_all()` in a `finally`, because an executor left
+running makes interpreter exit wait for every queued chunk. `close()` cancels
+queued chunks and sets `_FULLTEXT_CANCEL`, a fork-inherited Event the running
+chunks check between sessions (an Event cannot travel in task arguments);
+terminating the worker processes instead hung the executor at exit on
+Python 3.9.
+
+Pre-filtering lines by `"type":"user"` before `json.loads` was measured and
+dropped: Claude Code records tool results as `user` events, so the lines a
+transcript fold needs carry most of the bytes and the filter skipped almost
+nothing (3.9s vs 4.0s over 341 transcripts).
+
 File discovery (`_claude_session_files`, `_codex_session_files`) walks with
 `_walk_files(root, suffix, skip_dir)` — `os.walk`, which halves rglob's cost
 (0.091s → 0.043s on 5,800 files). Like rglob it does not descend into a
