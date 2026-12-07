@@ -35,7 +35,7 @@ ln -sf ~/.claude/skills/agent-session-tracker/tracker.py ~/.local/bin/ast
 
 # 3. 확인
 ast --version
-# agent-session-tracker v1.7.0
+# agent-session-tracker v1.7.1
 
 # 4. (선택) 토큰 0짜리 done!/undone! 프롬프트 훅 + 상태 정밀 레이어 설치
 ast install-hook
@@ -200,7 +200,7 @@ ast list [--limit 30] [--cwd PREFIX] [--days N]
 ```
 
 ```
-agent-session-tracker v1.7.0
+agent-session-tracker v1.7.1
   #  ST  AGENT    DEVICE  LAST ACTIVITY     SESSION   MSGS  MESSAGE                   PROJECT
   1  ●   claude   work    2026-05-24 01:17  960faaa8   261  claude-sessions 는…       ~/.claude/skills
   2  !   claude   mbp     2026-05-24 01:16  06d116f7    34  proceed? (y/N)            ~/project/url-shortener
@@ -588,7 +588,7 @@ fzf 스타일 필터, 상태 글리프, 모달, 액션 키를 갖춘 curses 선�
 ### 헤더
 
 ```
- agent-session-tracker v1.7.0  12/563  ●3 !1 ◦0 ○558 ✓1  ⟳10s  sort:time▼  👤user  ⚙codex  [✓ hidden]  [📂 ~/project]   ? help  Enter open  o folder  / filter  s sort  f origin  a agent  m device  i auto  ^R rescan  ^D mark✓  H hide✓  C cwd  Esc quit
+ agent-session-tracker v1.7.1  12/563  ●3 !1 ◦0 ○558 ✓1  ⟳10s  sort:time▼  👤user  ⚙codex  [✓ hidden]  [📂 ~/project]   ? help  Enter open  o folder  / filter  s sort  f origin  a agent  m device  i auto  ^R rescan  ^D mark✓  H hide✓  C cwd  Esc quit
 ```
 
 - `12/563` — 보이는 행 / 전체 세션 수
@@ -796,10 +796,18 @@ ast 자체 파일(`index.json`, `state.json`, 그리고 `--out` 없이 실행한
 transcript를 읽어야 하므로, ast는 그 작업을 여러 워커 프로세스에 분산합니다.
 세션 2,370개(합계 3.9GB)로 측정한 결과 콜드 인덱싱이 약 16.6초에서 약 2.5초로
 줄었습니다. 변경된 파일이 몇 개뿐인 warm rescan에서는 프로세스를 만드는 비용이
-더 크기 때문에 단일 프로세스를 유지합니다.
+더 크기 때문에 단일 프로세스를 유지합니다. 진행 중인 세션처럼 인덱싱한 뒤 뒤에
+내용만 덧붙은 transcript는 지난번에 읽은 위치부터 이어 읽습니다. 그래서 174MB
+transcript에 대화가 한 턴 추가된 뒤 다시 인덱싱하는 시간이 약 370ms에서 1ms
+미만으로 줄었습니다.
+
+`ast search`와 TUI 전문 검색(`/` 다음 Tab)은 검색어가 매번 달라 캐시를 쓸 수
+없으므로 실행할 때마다 모든 transcript를 읽습니다. 이 두 검색도 같은 워커
+프로세스를 사용합니다. transcript 2,513개 기준으로 `ast search`는 약 26.6초에서
+약 4.1초로, TUI 검색은 약 9초에서 약 1.6초로 줄었습니다.
 
 이 판단은 **`$AST_JOBS`**로 재지정할 수 있습니다. `AST_JOBS=1`을 지정하면
-인덱싱을 순차로만 수행하고(ast가 여러 코어를 점유하지 않기를 원하는 환경에서
+인덱싱과 검색을 순차로만 수행하고(ast가 여러 코어를 점유하지 않기를 원하는 환경에서
 유용합니다), 더 큰 수를 지정하면 워커 개수를 그 값으로 고정합니다. 지정하지
 않으면 최대 12개까지, 그리고 코어 수를 넘지 않는 범위에서 사용합니다.
 

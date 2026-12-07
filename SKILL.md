@@ -1,7 +1,7 @@
 ---
 name: agent-session-tracker
 description: Track live/waiting/ended/done status of Claude Code sessions — and Codex CLI sessions and ChatGPT desktop app conversations alongside them. List, search, resume, export, backup, restore sessions via `ast` CLI or TUI. Use when user says "list sessions", "세션 상태", "ast", "session tracker", "codex 세션", "chatgpt 세션", "ChatGPT 앱 대화", or wants to resume/search/export/backup sessions.
-version: 1.7.0
+version: 1.7.1
 ---
 
 # agent-session-tracker
@@ -30,7 +30,7 @@ process is ended/job-state; a live one resolves overlay → registry → `●`):
   in TUI, `ast done <id>`, or the `done!` prompt hook). Persists in
   `~/.ast/state.json`.
 
-Main script: `tracker.py` (stdlib only, Python 3.10+, v1.7.0). Installed as
+Main script: `tracker.py` (stdlib only, Python 3.10+, v1.7.1). Installed as
 `~/.local/bin/ast`. All `~/.claude/...` data paths honor `$CLAUDE_CONFIG_DIR`
 (same convention as Claude Code itself) and `~/.codex/...` honors
 `$CODEX_HOME` (Codex's own convention); ast's own files live under `~/.ast`
@@ -42,8 +42,11 @@ what a sync daemon handles worst.
 Building the index from cold reads every transcript, so it is spread across
 worker processes once there is enough to read (a warm rescan stays
 single-process — forking for a few changed files costs more than it saves).
-`$AST_JOBS` overrides that: `AST_JOBS=1` keeps indexing sequential, a higher
-number pins the worker count.
+A transcript that only grew since it was indexed is read from where the last
+read stopped, not from the start. `ast search` and the TUI full-text search
+(`/` then Tab) use the same worker processes.
+`$AST_JOBS` overrides that: `AST_JOBS=1` keeps indexing and search sequential,
+a higher number pins the worker count.
 
 `ast` keeps its own home, so it can sit beside an installed `cst` without
 either one seeing the other's ✓ done marks. On its first run `ast` copies

@@ -36,7 +36,7 @@ ln -sf ~/.claude/skills/agent-session-tracker/tracker.py ~/.local/bin/ast
 
 # 3. Verify
 ast --version
-# agent-session-tracker v1.7.0
+# agent-session-tracker v1.7.1
 
 # 4. (optional) wire the 0-token done!/undone! prompt hook + status precision layer
 ast install-hook
@@ -253,7 +253,7 @@ ast list [--limit 30] [--cwd PREFIX] [--days N]
 ```
 
 ```
-agent-session-tracker v1.7.0
+agent-session-tracker v1.7.1
   #  ST  AGENT    DEVICE  LAST ACTIVITY     SESSION   MSGS  MESSAGE                   PROJECT
   1  ●   claude   work    2026-05-24 01:17  960faaa8   261  claude-sessions 는…       ~/.claude/skills
   2  !   claude   mbp     2026-05-24 01:16  06d116f7    34  proceed? (y/N)            ~/project/url-shortener
@@ -647,7 +647,7 @@ A cursor appears on the prompt line. Live filtering happens as you type.
 ### Header bar
 
 ```
- agent-session-tracker v1.7.0  12/563  ●3 !1 ◦0 ○558 ✓1  ⟳10s  sort:time▼  👤user  ⚙codex  [✓ hidden]  [📂 ~/project]   ? help  Enter open  o folder  / filter  s sort  f origin  a agent  m device  i auto  ^R rescan  ^D mark✓  H hide✓  C cwd  Esc quit
+ agent-session-tracker v1.7.1  12/563  ●3 !1 ◦0 ○558 ✓1  ⟳10s  sort:time▼  👤user  ⚙codex  [✓ hidden]  [📂 ~/project]   ? help  Enter open  o folder  / filter  s sort  f origin  a agent  m device  i auto  ^R rescan  ^D mark✓  H hide✓  C cwd  Esc quit
 ```
 
 - `12/563` — visible rows / total sessions
@@ -795,9 +795,16 @@ mtime or size moved are read again. Building it from cold has to read every
 transcript, so ast spreads that across worker processes: measured on 2,370
 sessions totalling 3.9GB, a cold index takes ~2.5s instead of ~16.6s. A warm
 rescan stays single-process, since forking for a handful of changed files costs
-more than it saves.
+more than it saves. A transcript that only grew since it was indexed — a live
+session — is read from where the last read stopped, so re-indexing a 174MB
+transcript after a new turn takes under a millisecond instead of ~370ms.
 
-**`$AST_JOBS`** overrides the choice: `AST_JOBS=1` keeps indexing sequential
+`ast search` and the TUI full-text search (`/` then Tab) have no cache to use,
+since the query changes, so they read every transcript on each run. They use
+the same worker processes: over 2,513 transcripts a search takes ~4.1s instead
+of ~26.6s, and the TUI scan ~1.6s instead of ~9s.
+
+**`$AST_JOBS`** overrides the choice: `AST_JOBS=1` keeps indexing and search sequential
 (useful on a machine where you would rather ast not take several cores), and a
 higher number pins the worker count. Unset, ast uses up to 12 workers, never
 more than the core count.
