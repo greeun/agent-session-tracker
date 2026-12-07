@@ -352,7 +352,8 @@ CLAUDE_AGENT = AgentSpec(
     owns=lambda p: _path_under(p, PROJECTS_DIR),
     session_files=lambda inc: _claude_session_files(inc),
     session_id_of=_claude_session_id_of,
-    iter_turns=lambda p, line_sink=None: _claude_iter_turns(p, line_sink),
+    iter_turns=lambda p, line_sink=None, span=None: _claude_iter_turns(
+        p, line_sink, span),
     resume_argv=_claude_resume_argv,
     caps=frozenset({"resume", "attach", "jobs", "hooks", "subagents",
                     "relocate", "backup"}),
@@ -398,6 +399,24 @@ _CODEX_WRAPPER_PREFIXES = (
 _CODEX_WRAPPER_TAG_RE = re.compile(r"^<[a-z][a-z0-9_\-]*[\s>]")  # <environment_context>…
 
 
+def _walk_files(root: Path, suffix: str,
+                skip_dir: "str | None" = None) -> Iterator[Path]:
+    """Files under `root` whose name ends with `suffix`, any depth.
+
+    `os.walk` instead of `Path.rglob`: listing thousands of transcripts is
+    on every `ast list` and rescan, and rglob's per-entry Path objects and
+    pattern matching cost twice as much (measured 0.091s vs 0.043s over
+    5,800 files). Like rglob, a symlinked *subdirectory* is not descended
+    into (a symlinked `root` itself is, since `~/.claude/projects` often is
+    one). `skip_dir` prunes every directory with that name."""
+    for d, dirs, names in os.walk(root, followlinks=False):
+        if skip_dir is not None and skip_dir in dirs:
+            dirs.remove(skip_dir)
+        for n in names:
+            if n.endswith(suffix):
+                yield Path(d) / n
+
+
 def _codex_session_id_of(path: Path) -> str:
     m = _CODEX_ROLLOUT_RE.match(path.name)
     return m.group(1) if m else path.stem
@@ -440,7 +459,7 @@ def _codex_session_files(include_subagents: bool = False) -> list[Path]:
     if not CODEX_SESSIONS_DIR.exists():
         return []
     out: list[Path] = []
-    for p in CODEX_SESSIONS_DIR.rglob("rollout-*.jsonl"):
+    for p in _walk_files(CODEX_SESSIONS_DIR, ".jsonl"):
         if not _CODEX_ROLLOUT_RE.match(p.name):
             continue
         if not include_subagents and _codex_is_subagent_meta(_codex_read_session_meta(p)):
@@ -470,12 +489,12 @@ def _codex_is_wrapper(text: str) -> bool:
 
 
 def _codex_iter_turns(path: Path,
-                      line_sink: "Callable[[str], None] | None" = None
-                      ) -> Iterator[Turn]:
+                      line_sink: "Callable[[str], None] | None" = None,
+                      span: "ReadSpan | None" = None) -> Iterator[Turn]:
     """Codex rollout → Turns. cwd/branch/entrypoint come from session_meta;
     developer messages and codex's own user-role wrappers are dropped."""
     cwd = branch = entry = ""
-    for evt in iter_jsonl(path, line_sink=line_sink):
+    for evt in iter_jsonl(path, line_sink=line_sink, span=span):
         etype = evt.get("type")
         payload = evt.get("payload")
         if not isinstance(payload, dict):
@@ -3265,19 +3284,51 @@ def _is_system_wrapper_msg(text: str) -> bool:
     return text.lstrip().startswith(_SYSTEM_WRAPPER_PREFIXES)
 
 
-def iter_jsonl(path: Path, line_sink: "Callable[[str], None] | None" = None
-               ) -> Iterator[dict]:
+class ReadSpan:
+    """Byte window of one transcript read, for append-only resume.
+
+    `start` is where reading begins (a line boundary), `stop` the size the
+    file had when the caller stat'ed it — lines past it are left for the next
+    read, because a live agent may still be writing them. After the read,
+    `end` is the offset just past the last complete line consumed, which is
+    where the next read can resume without seeing a line twice."""
+    __slots__ = ("start", "stop", "end")
+
+    def __init__(self, start: int = 0, stop: "int | None" = None) -> None:
+        self.start = start
+        self.stop = stop
+        self.end = start
+
+
+def iter_jsonl(path: Path, line_sink: "Callable[[str], None] | None" = None,
+               span: "ReadSpan | None" = None) -> Iterator[dict]:
     """Decoded records from a .jsonl transcript, skipping unparseable lines.
 
     `line_sink` receives every non-empty line *before* it is decoded, so a
     caller that needs the raw text as well — the PR URL scan — can piggyback
     on this single read instead of opening the file a second time. Lines that
     fail to decode still reach the sink, which keeps a text scan's coverage
-    identical to reading the whole file independently."""
+    identical to reading the whole file independently.
+
+    `span` bounds the read to a byte window and reports how far it got (see
+    `ReadSpan`); without one the whole file is read, as before. The file is
+    read as bytes so the offset is exact, and each line decoded with
+    `errors="replace"` like the old text-mode read."""
+    start = span.start if span else 0
+    stop = span.stop if span else None
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
+        with path.open("rb") as f:
+            if start:
+                f.seek(start)
+            pos = start
+            for raw in f:
+                nxt = pos + len(raw)
+                if stop is not None and nxt > stop:
+                    break
+                pos = nxt
+                if span is not None and raw.endswith(b"\n"):
+                    span.end = pos
+                line = raw.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
                 if line_sink is not None:
@@ -3348,11 +3399,11 @@ def pr_badge(prs: list) -> str:
 
 
 def _claude_iter_turns(path: Path,
-                       line_sink: "Callable[[str], None] | None" = None
-                       ) -> Iterator[Turn]:
+                       line_sink: "Callable[[str], None] | None" = None,
+                       span: "ReadSpan | None" = None) -> Iterator[Turn]:
     """Claude Code transcript → Turns: one per user/assistant event, carrying
     the event's cwd / gitBranch / entrypoint stamps."""
-    for evt in iter_jsonl(path, line_sink=line_sink):
+    for evt in iter_jsonl(path, line_sink=line_sink, span=span):
         etype = evt.get("type")
         if etype not in ("user", "assistant"):
             continue
@@ -3375,16 +3426,37 @@ def load_session_meta(path: Path, fast: bool = False) -> SessionMeta | None:
     rather than calling `scan_pr_refs()` afterwards: these transcripts run to
     tens of megabytes, and reading each one twice doubled the cost of a cold
     index for no extra information."""
+    return _parse_session(path, fast)[0]
+
+
+def _parse_session(path: Path, fast: bool, base: "SessionMeta | None" = None,
+                   span: "ReadSpan | None" = None
+                   ) -> "tuple[SessionMeta | None, ReadSpan]":
+    """`load_session_meta` plus the byte span it read.
+
+    With `base` and a `span` starting past 0, the fold continues from a
+    previous parse of the same file's first `span.start` bytes (see
+    `_resume_entry`): every field `load_session_meta` keeps is either a count,
+    a first-seen value, a running max or a first-wins dedupe, so folding only
+    the appended lines onto the old result gives what a full re-read would."""
     spec = agent_for_path(path)
-    meta = SessionMeta(session_id=spec.session_id_of(path), path=path,
-                       agent=spec.name)
+    span = span or ReadSpan()
+    if base is not None:
+        meta = base
+        meta.path = path
+        meta.agent = spec.name
+    else:
+        meta = SessionMeta(session_id=spec.session_id_of(path), path=path,
+                           agent=spec.name)
     if fast:
         try:
             meta.last_ts = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
         except OSError:
             pass
     refs, pr_sink = _pr_collector()
-    for turn in spec.iter_turns(path, line_sink=pr_sink):
+    for r in meta.prs or []:
+        refs.setdefault((r.get("repo"), r.get("number")), r)
+    for turn in spec.iter_turns(path, line_sink=pr_sink, span=span):
         meta.msg_count += 1
         ts = turn.ts
         if ts and not fast:
@@ -3407,10 +3479,10 @@ def load_session_meta(path: Path, fast: bool = False) -> SessionMeta | None:
                     and not _is_system_wrapper_msg(text)):
                 meta.first_user_msg = text
     if meta.msg_count == 0:
-        return None
+        return None, span
     meta.prs = list(refs.values())
     meta.agent = listed_agent(spec, meta.cwd)
-    return meta
+    return meta, span
 
 
 def last_message_ts(path: Path) -> "datetime | None":
@@ -3461,9 +3533,8 @@ def _claude_session_files(include_subagents: bool = False) -> list[Path]:
     if not PROJECTS_DIR.exists():
         return []
     out: list[Path] = []
-    for p in PROJECTS_DIR.rglob("*.jsonl"):
-        if not include_subagents and "subagents" in p.parts:
-            continue
+    for p in _walk_files(PROJECTS_DIR, ".jsonl",
+                         skip_dir=None if include_subagents else "subagents"):
         out.append(p)
     out.sort()
     return out
@@ -3592,14 +3663,14 @@ def _meta_for_path(
     cached = entries.get(key)
     if cached and cached.get("mtime") == st.st_mtime and cached.get("size") == st.st_size:
         return _meta_from_cache(cached, path), False
-    meta = load_session_meta(path, fast=fast)
-    if meta:
-        entries[key] = {
-            **_meta_to_cache(meta),
-            "mtime": st.st_mtime,
-            "size": st.st_size,
-        }
-    return meta, True
+    try:
+        entry = _index_entry(path, fast, cached)
+    except OSError:
+        return None, False
+    if not entry:
+        return None, True
+    entries[key] = entry
+    return _meta_from_cache(entry, path), True
 
 
 # ---- parallel transcript indexing ----------------------------------------
@@ -3653,23 +3724,119 @@ def _index_workers(miss_count: int) -> int:
     return max(1, min(_PARALLEL_MAX_WORKERS, os.cpu_count() or 1, miss_count))
 
 
-def _index_one(args: "tuple[str, bool]") -> "tuple[str, dict | None]":
+_RESUME_TAIL_BYTES = 256
+
+
+def _tail_fingerprint(path: Path, end: int) -> "str | None":
+    """Hash of the `_RESUME_TAIL_BYTES` bytes before `end`, or None.
+
+    Stored with a resumable index entry and compared before resuming: a file
+    that was rewritten rather than appended to (relocate, a conflict merge, a
+    sync client swapping in another machine's copy) changes these bytes even
+    when it happens to grow, so the resume falls back to a full read."""
+    import hashlib
+    lo = max(0, end - _RESUME_TAIL_BYTES)
+    try:
+        with path.open("rb") as f:
+            f.seek(lo)
+            data = f.read(end - lo)
+    except OSError:
+        return None
+    if len(data) != end - lo:
+        return None
+    return hashlib.sha1(data).hexdigest()[:16]
+
+
+def _resume_point(cached: "dict | None", st: os.stat_result, fast: bool,
+                  path: Path) -> int:
+    """Offset an append-only re-read of `path` may start from, or 0.
+
+    Claude Code and codex only ever append to a live transcript, so a file
+    that grew past a cached entry differs from it only by its new lines.
+    Resuming is allowed when the entry recorded a clean line boundary at its
+    full size, the file is larger now, the parse mode matches, and the bytes
+    before that boundary are unchanged."""
+    if not cached:
+        return 0
+    res = cached.get("resume")
+    if not isinstance(res, dict) or res.get("fast") != fast:
+        return 0
+    off = res.get("offset")
+    if (not isinstance(off, int) or off <= 0 or off != cached.get("size")
+            or st.st_size <= off):
+        return 0
+    if _tail_fingerprint(path, off) != res.get("tail"):
+        return 0
+    return off
+
+
+def _ends_with_newline(path: Path, size: int) -> bool:
+    if size <= 0:
+        return False
+    try:
+        with path.open("rb") as f:
+            f.seek(size - 1)
+            return f.read(1) == b"\n"
+    except OSError:
+        return False
+
+
+def _index_entry(path: Path, fast: bool, cached: "dict | None" = None
+                 ) -> "dict | None":
+    """Parse `path` into its index entry, resuming from `cached` when the file
+    has only been appended to since (see `_resume_point`).
+
+    A full parse still goes through `load_session_meta`, so counting its calls
+    keeps meaning "transcripts read in full" (the index-scale tests rely on
+    it). It reads to EOF, so it only records a resume point when the file
+    neither changed while it was read nor ends in a half-written line — an
+    offset taken from a racing file could make the next resume count lines
+    twice. A resume reads only up to the size stat'ed here, which is why its
+    own end offset is exact either way."""
+    st = path.stat()
+    start = _resume_point(cached, st, fast, path)
+    if start:
+        span = ReadSpan(start, st.st_size)
+        meta, span = _parse_session(path, fast,
+                                    base=_meta_from_cache(cached, path),
+                                    span=span)
+        end = span.end
+    else:
+        meta = load_session_meta(path, fast=fast)
+        end = 0
+        if meta is not None:
+            try:
+                st2 = path.stat()
+            except OSError:
+                st2 = None
+            if (st2 is not None and st2.st_size == st.st_size
+                    and st2.st_mtime == st.st_mtime
+                    and _ends_with_newline(path, st.st_size)):
+                end = st.st_size
+    if not meta:
+        return None
+    entry = {**_meta_to_cache(meta), "mtime": st.st_mtime, "size": st.st_size}
+    if end and end == st.st_size:
+        tail = _tail_fingerprint(path, end)
+        if tail:
+            entry["resume"] = {"offset": end, "tail": tail, "fast": fast}
+    return entry
+
+
+def _index_one(args: "tuple") -> "tuple[str, dict | None]":
     """Worker body: parse one transcript into its cache-entry dict.
 
+    `args` is `(path_str, fast)` or `(path_str, fast, cached_entry)`; with a
+    cached entry the parse may resume where that entry left off.
     Returns `(path_str, entry_or_None)` — a plain dict rather than a
     SessionMeta because that is what crosses the process boundary cheaply and
     is exactly what the index stores. Every failure is swallowed into `None`:
     a worker must never write to stderr, which in the TUI is the curses
     screen."""
-    path_str, fast = args
+    path_str, fast = args[0], args[1]
+    cached = args[2] if len(args) > 2 else None
     try:
-        p = Path(path_str)
-        st = p.stat()
-        meta = load_session_meta(p, fast=fast)
-        if not meta:
-            return path_str, None
-        return path_str, {**_meta_to_cache(meta),
-                          "mtime": st.st_mtime, "size": st.st_size}
+        return path_str, _index_entry(Path(path_str), fast, cached)
     except Exception:
         return path_str, None
 
@@ -3677,6 +3844,7 @@ def _index_one(args: "tuple[str, bool]") -> "tuple[str, dict | None]":
 def _index_parallel(
     paths: "list[Path]", fast: bool, workers: int,
     on_done: "Callable[[str, dict | None], None]",
+    cached: "dict | None" = None,
 ) -> bool:
     """Index `paths` across `workers` forked processes, reporting each result
     to `on_done(path_str, entry_or_None)` as it lands.
@@ -3691,7 +3859,8 @@ def _index_parallel(
         chunk = max(1, min(64, len(paths) // (workers * 4) or 1))
         with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
             for path_str, entry in ex.map(
-                    _index_one, [(str(p), fast) for p in paths],
+                    _index_one,
+                    [(str(p), fast, (cached or {}).get(str(p))) for p in paths],
                     chunksize=chunk):
                 on_done(path_str, entry)
         return True
@@ -3844,9 +4013,10 @@ def load_all_sessions(
                 on_progress(done, total)
 
         workers = _index_workers(len(misses))
-        if not (workers and _index_parallel(misses, fast, workers, _absorb)):
+        if not (workers and _index_parallel(misses, fast, workers, _absorb,
+                                            entries)):
             for p in misses:
-                _absorb(*_index_one((str(p), fast)))
+                _absorb(*_index_one((str(p), fast, entries.get(str(p)))))
 
     # Assemble in `files` order — dedupe_sessions relies on that determinism,
     # and the parallel pass returns results out of order.
@@ -4040,35 +4210,78 @@ def compile_query(q: str, case_insensitive: bool) -> re.Pattern:
     return re.compile(pattern, flags)
 
 
+def _search_file(p: Path, regex: "re.Pattern"
+                 ) -> "tuple[SessionMeta, list] | None":
+    """Full-text search of one transcript: `(meta, matches)` when any turn
+    matches `regex`, else None. `matches` holds `(ts, role, snippet)`."""
+    spec = agent_for_path(p)
+    meta = SessionMeta(session_id=spec.session_id_of(p), path=p,
+                       agent=spec.name)
+    matches: list[tuple[datetime | None, str, str]] = []
+    for turn in spec.iter_turns(p):
+        meta.msg_count += 1
+        ts = turn.ts
+        if ts and (not meta.last_ts or ts > meta.last_ts):
+            meta.last_ts = ts
+        if not meta.cwd and turn.cwd:
+            meta.cwd = turn.cwd
+        if not meta.entrypoint and turn.entrypoint:
+            meta.entrypoint = turn.entrypoint
+        text = turn.text
+        if not text:
+            continue
+        m = regex.search(text)
+        if m:
+            start = max(0, m.start() - 40)
+            end = min(len(text), m.end() + 80)
+            snippet = text[start:end].replace("\n", " ")
+            matches.append((ts, turn.etype, snippet))
+    if not matches:
+        return None
+    meta.agent = listed_agent(spec, meta.cwd)
+    return meta, matches
+
+
+def _search_one(args: "tuple[str, re.Pattern]") -> "tuple | None":
+    """Pool worker for `_search_files`; failures collapse into None."""
+    path_str, regex = args
+    try:
+        return _search_file(Path(path_str), regex)
+    except Exception:
+        return None
+
+
+def _search_files(files: "list[Path]", regex: "re.Pattern") -> list:
+    """`_search_file` over `files`, in `files` order, skipping misses.
+
+    Search reads every transcript in full on every call — there is nothing to
+    cache, since the query changes — so it is the same CPU-bound
+    `json.loads` work a cold index is, and gains the same from forked
+    workers. `_index_workers` decides the pool size and its threshold, which
+    keeps `AST_JOBS` meaning one thing. `ex.map` keeps input order, which
+    `dedupe_sessions` relies on to pick the same copy every time."""
+    workers = _index_workers(len(files))
+    if workers:
+        try:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            ctx = multiprocessing.get_context("fork")
+            chunk = max(1, min(64, len(files) // (workers * 4) or 1))
+            with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
+                return [r for r in ex.map(
+                    _search_one, [(str(p), regex) for p in files],
+                    chunksize=chunk) if r]
+        except Exception:
+            pass
+    return [r for r in (_search_one((str(p), regex)) for p in files) if r]
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     regex = compile_query(args.query, args.ignore_case)
-    hits: list[tuple[SessionMeta, list[tuple[datetime | None, str, str]]]] = []
-    for p in all_session_files():
-        spec = agent_for_path(p)
-        meta = SessionMeta(session_id=spec.session_id_of(p), path=p,
-                           agent=spec.name)
-        matches: list[tuple[datetime | None, str, str]] = []
-        for turn in spec.iter_turns(p):
-            meta.msg_count += 1
-            ts = turn.ts
-            if ts and (not meta.last_ts or ts > meta.last_ts):
-                meta.last_ts = ts
-            if not meta.cwd and turn.cwd:
-                meta.cwd = turn.cwd
-            if not meta.entrypoint and turn.entrypoint:
-                meta.entrypoint = turn.entrypoint
-            text = turn.text
-            if not text:
-                continue
-            m = regex.search(text)
-            if m:
-                start = max(0, m.start() - 40)
-                end = min(len(text), m.end() + 80)
-                snippet = text[start:end].replace("\n", " ")
-                matches.append((ts, turn.etype, snippet))
-        if matches and (not args.cwd or meta.cwd.startswith(args.cwd)):
-            meta.agent = listed_agent(spec, meta.cwd)
-            hits.append((meta, matches))
+    hits: list[tuple[SessionMeta, list[tuple[datetime | None, str, str]]]] = [
+        (meta, matches)
+        for meta, matches in _search_files(all_session_files(), regex)
+        if not args.cwd or meta.cwd.startswith(args.cwd)]
     # A session copied into two project dirs would otherwise report its hits
     # twice; dedupe_sessions hands back the very objects it kept.
     kept = {id(m) for m in dedupe_sessions([h[0] for h in hits])}

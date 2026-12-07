@@ -119,18 +119,32 @@ class TestCacheFirstLookup(_Base):
         self.assertFalse(fresh2)                   # warm: served from cache
         self.assertEqual(meta2.cwd, "/SENTINEL")
 
+    def _grow(self, p):
+        with p.open("a", encoding="utf-8") as f:
+            f.write(_json.dumps({"type": "user", "timestamp": "2020-01-02T00:00:00Z",
+                                 "cwd": self.CWD, "message": {"content": "more"}}) + "\n")
+
     def test_meta_for_path_reparses_on_size_change(self):
         p = self._write_session(self.SID, n_msgs=3, per_msg_chars=50)
         entries = {}
         tk._meta_for_path(p, entries)
         entries[str(p)]["cwd"] = "/SENTINEL"
-        # Grow the file (size + mtime change) -> stale entry, must re-parse.
-        with p.open("a", encoding="utf-8") as f:
-            f.write(_json.dumps({"type": "user", "timestamp": "2020-01-02T00:00:00Z",
-                                 "cwd": self.CWD, "message": {"content": "more"}}) + "\n")
+        # 이어 읽을 수 없는 항목(resume 없음)이면 전체를 다시 읽는다.
+        entries[str(p)].pop("resume", None)
+        self._grow(p)
         meta, fresh = tk._meta_for_path(p, entries)
         self.assertTrue(fresh)
         self.assertEqual(meta.cwd, self.CWD)
+
+    def test_meta_for_path_resumes_an_appended_file(self):
+        p = self._write_session(self.SID, n_msgs=3, per_msg_chars=50)
+        entries = {}
+        first, _ = tk._meta_for_path(p, entries)
+        self._grow(p)
+        meta, fresh = tk._meta_for_path(p, entries)
+        self.assertTrue(fresh)
+        self.assertEqual(meta.msg_count, first.msg_count + 1)
+        self.assertEqual(meta.msg_count, tk.load_session_meta(p, fast=True).msg_count)
 
     def test_find_session_matches_direct_parse(self):
         p = self._write_session(self.SID, n_msgs=4, per_msg_chars=40)
