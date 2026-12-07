@@ -179,10 +179,10 @@ class TestParallelMatchesSequential(_Sessions):
         seen = {}
         orig = tk._index_parallel
 
-        def spy(paths, fast, workers, on_done):
+        def spy(paths, fast, workers, on_done, cached=None):
             seen["paths"] = len(paths)
             seen["workers"] = workers
-            return orig(paths, fast, workers, on_done)
+            return orig(paths, fast, workers, on_done, cached)
 
         tk._index_parallel = spy
         self.addCleanup(setattr, tk, "_index_parallel", orig)
@@ -301,7 +301,7 @@ class TestParallelFallback(_Sessions):
         # 전부 순차로 다시 읽는다. 일부만 읽힌 채 끝나면 안 된다.
         orig = tk._index_parallel
 
-        def half_then_fail(paths, fast, workers, on_done):
+        def half_then_fail(paths, fast, workers, on_done, cached=None):
             on_done(str(paths[0]), None)
             return False
 

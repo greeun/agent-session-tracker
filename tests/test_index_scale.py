@@ -117,7 +117,7 @@ class TestIndexScale(unittest.TestCase):
         self.assertEqual([s.session_id for s in second],
                          [s.session_id for s in first])
 
-    def test_only_the_touched_file_is_reparsed(self):
+    def test_appended_file_resumes_instead_of_reparsing(self):
         # TC-PERF-102
         tk.load_all_sessions()
         victim = self.files[7]
@@ -127,10 +127,20 @@ class TestIndexScale(unittest.TestCase):
                 "message": {"content": "reply"},
             }) + "\n")
 
+        before = {m.path: m.msg_count for m in tk.load_all_sessions()}
+        with victim.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({
+                "type": "assistant", "timestamp": "2026-06-03T00:00:00.000Z",
+                "message": {"content": "again"},
+            }) + "\n")
+        # 뒤에 덧붙이기만 한 파일은 전체를 다시 읽지 않고 이어 읽는다(전체 재파싱 0).
         with _CountingParse() as c:
-            tk.load_all_sessions()
-        self.assertEqual(c.n, 1, f"변경 1건인데 {c.n}개를 재파싱했다: {c.calls[:5]}")
-        self.assertEqual(c.calls, [victim.name])
+            rows = tk.load_all_sessions()
+        self.assertEqual(c.n, 0, f"덧붙인 1건인데 {c.n}개를 전체 재파싱했다: {c.calls[:5]}")
+        after = {m.path: m.msg_count for m in rows}
+        self.assertEqual(after[victim], before[victim] + 1)
+        self.assertEqual({k: v for k, v in after.items() if k != victim},
+                         {k: v for k, v in before.items() if k != victim})
 
     def test_deleted_file_drops_its_cache_entry(self):
         """사라진 세션의 인덱스 엔트리는 정리되어 캐시가 무한히 자라지 않는다."""
