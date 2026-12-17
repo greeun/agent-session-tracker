@@ -631,7 +631,7 @@ TUI에서 `Enter`를 누르면 **현재 쓰는 터미널 앱과 동일한 앱의
 |---|---|---|
 | `iTerm.app` | iTerm2 AppleScript (`create window with default profile`) | 스크립트 내 `activate` |
 | `Apple_Terminal` | Terminal.app AppleScript (`do script`) | 스크립트 내 `activate` |
-| `WezTerm` | `wezterm start --cwd ... -- bash -lc "..."` | `osascript`로 WezTerm 활성화 |
+| `WezTerm` | 실행 중인 GUI에서 `wezterm cli spawn --new-window --cwd ... -- bash -lc "..."` (GUI가 없으면 `wezterm start ...`) | `osascript`로 그 GUI를 앞으로 |
 | `ghostty` | `ghostty --working-directory ... -e bash -lc "..."` | `osascript`로 Ghostty 활성화 |
 | `kitty` | `kitty --detach --directory ... bash -lc "..."` | `osascript`로 kitty 활성화 |
 | `Alacritty` | `alacritty --working-directory ... -e bash -lc "..."` | `osascript`로 Alacritty 활성화 |

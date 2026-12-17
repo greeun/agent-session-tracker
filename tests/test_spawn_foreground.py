@@ -81,9 +81,13 @@ class RaiseSpawnedWindowTests(unittest.TestCase):
 
 
 class OpenMacosRaisesTests(unittest.TestCase):
+    """The `wezterm start` fallback, taken when no WezTerm GUI is running."""
+
     def _open(self, raised):
         with mock.patch.object(tracker, "_find_terminal_cli",
                                return_value="/bin/wezterm"), \
+             mock.patch.object(tracker, "_wezterm_spawn_socket",
+                               return_value=None), \
              mock.patch("subprocess.Popen", return_value=_Proc()), \
              mock.patch.object(tracker, "_raise_spawned_window",
                                return_value=raised) as raise_win, \

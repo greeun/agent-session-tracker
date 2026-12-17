@@ -1235,6 +1235,73 @@ def _raise_spawned_window(proc, timeout: float = 4.0) -> bool:
     return False
 
 
+def _wezterm_sock_pid(sock: str) -> int | None:
+    """The gui pid encoded in a `gui-sock-<pid>` socket path, or None."""
+    tail = os.path.basename(sock).rsplit("-", 1)[-1]
+    return int(tail) if tail.isdigit() else None
+
+
+def _wezterm_spawn_socket() -> str | None:
+    """The live WezTerm GUI mux socket a new window should open in.
+
+    The socket inherited from the WezTerm pane ast runs in wins (the window
+    then opens in the GUI the user is looking at); otherwise the most recently
+    started live GUI. None when no GUI is running."""
+    live = _wezterm_gui_sockets()
+    if not live:
+        return None
+    inherited = os.environ.get("WEZTERM_UNIX_SOCKET")
+    if inherited in live:
+        return inherited
+
+    def _mtime(s: str) -> float:
+        try:
+            return os.stat(s).st_mtime
+        except OSError:
+            return 0.0
+    return max(live, key=_mtime)
+
+
+def _spawn_wezterm_window(wez: str, cwd: str, argv: list[str]) -> bool:
+    """Open a window running `argv` inside an already running WezTerm GUI via
+    `wezterm cli spawn --new-window`, then bring that GUI forward. False when
+    no GUI is running or the spawn failed — the caller then falls back to
+    `wezterm start`.
+
+    `wezterm start` launches a separate wezterm-gui process outside
+    LaunchServices; macOS asks for the Local Network permission again for each
+    such process even when WezTerm is already allowed, so the repeated prompt
+    goes away only if no new GUI process is created."""
+    import subprocess
+    sock = _wezterm_spawn_socket()
+    if not sock:
+        return False
+    env = dict(os.environ)
+    env["WEZTERM_UNIX_SOCKET"] = sock
+    try:
+        r = subprocess.run(
+            [wez, "cli", "spawn", "--new-window", "--cwd", cwd, "--", *argv],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=10, env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode != 0 or not r.stdout.strip().isdigit():
+        return False
+    # The new window is the key window of that GUI; raising the GUI process by
+    # pid brings it forward (`tell application "WezTerm"` may pick another
+    # instance when several run).
+    pid = _wezterm_sock_pid(sock)
+    raised = False
+    if pid is not None:
+        ok, _info = _run_applescript_focus(
+            _build_raise_spawned_script(pid), "WezTerm")
+        raised = ok
+    if not raised:
+        _activate_macos_app("WezTerm")
+    return True
+
+
 def _open_macos(term_program, shell_cmd, cwd):
     """macOS branch of open_in_new_terminal: AppleScript / per-terminal CLI."""
     import shutil
@@ -1301,6 +1368,8 @@ def _open_macos(term_program, shell_cmd, cwd):
     if "wezterm" in tp_l:
         p = _find_terminal_cli("wezterm")
         if p:
+            if _spawn_wezterm_window(p, cwd, bash_args):
+                return True, "opened in WezTerm"
             return _run_cli(
                 [p, "start", "--cwd", cwd, "--", *bash_args],
                 "WezTerm", activate_name="WezTerm",

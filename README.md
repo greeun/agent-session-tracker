@@ -690,7 +690,7 @@ Pressing `Enter` in the TUI spawns `claude --resume <sid>` in a **new window of 
 |---|---|---|
 | `iTerm.app` | iTerm2 AppleScript (`create window with default profile`) | `activate` in-script |
 | `Apple_Terminal` | Terminal.app AppleScript (`do script`) | `activate` in-script |
-| `WezTerm` | `wezterm start --cwd ... -- bash -lc "..."` | `osascript` activates WezTerm |
+| `WezTerm` | `wezterm cli spawn --new-window --cwd ... -- bash -lc "..."` in the running GUI (`wezterm start ...` when none runs) | `osascript` raises that GUI |
 | `ghostty` | `ghostty --working-directory ... -e bash -lc "..."` | `osascript` activates Ghostty |
 | `kitty` | `kitty --detach --directory ... bash -lc "..."` | `osascript` activates kitty |
 | `Alacritty` | `alacritty --working-directory ... -e bash -lc "..."` | `osascript` activates Alacritty |
