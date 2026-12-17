@@ -50,6 +50,8 @@ class OpenMacosBundleFallbackTests(unittest.TestCase):
             with mock.patch("shutil.which", return_value=None), \
                  mock.patch.dict(tracker._MACOS_TERM_APP_CLIS,
                                  {"wezterm": (fake,)}), \
+                 mock.patch.object(tracker, "_wezterm_spawn_socket",
+                                   return_value=None), \
                  mock.patch("subprocess.Popen") as popen, \
                  mock.patch.object(tracker, "_activate_macos_app"):
                 ok, info = tracker._open_macos("WezTerm", "echo hi", "/tmp")
