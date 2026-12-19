@@ -336,7 +336,7 @@ stale `!` self-heals to `◦` to avoid a stuck state.
 - **`i` / `I`** — auto-rescan interval popup (Off / 5 / 10 / 30 / 60 / 120s;
   default ON 10s; persisted in `state.json`; `curses.beep()` + a sticky TUI
   toast when a session **newly** enters `!` waiting — no macOS desktop
-  notification). Was `a` before 1.18.
+  notification).
 - **`s`** — cycle sort column (status→time→msgs→message→project, in on-screen
   column order; resets to the column's natural direction) · **`S`** — reverse sort
   direction. Header shows `sort:<col>▼/▲` + highlights the active column;
