@@ -88,7 +88,7 @@ ast done <id>                 # 세션을 done으로 표시
 ast done --filter "문자열" -y  # 매칭 세션 일괄 done (TUI Ctrl-A+d와 동일)
 ast export <id>               # 트랜스크립트를 ./<id>.md로 출력
 ast stats                     # 요약 (프로젝트·상태 분포)
-ast list --sort msgs          # 컬럼 정렬 (time|status|msgs|message|project; --reverse로 방향 반전)
+ast list --sort msgs          # 컬럼 정렬 (time|status|device|msgs|message|project; --reverse로 방향 반전)
 ast list --origin user        # 사용자가 시작한 세션만 (--origin agent는 SDK가 생성한 것만)
 ast list --agent chatgpt      # 특정 에이전트의 세션만 (all|claude|codex|chatgpt; TUI `a` 키로 순환)
 ast jobs                      # agent-view 백그라운드 세션 (claude --bg)
@@ -194,7 +194,7 @@ chatgpt.com(웹·모바일)에만 있는 대화는 디스크에 rollout이 없�
 ```bash
 ast list [--limit 30] [--cwd PREFIX] [--days N]
          [--status working|waiting|idle|ended|done|active]
-         [--sort time|status|msgs|message|project] [--reverse]
+         [--sort time|status|device|msgs|message|project] [--reverse]
          [--origin all|user|agent] [--agent all|claude|codex|chatgpt]
          [--device NAME|local|?|all] [--json]
 ```
@@ -212,8 +212,9 @@ agent-session-tracker v1.7.2
 - 번호는 1부터, 1000개 이상 세션은 자동으로 컬럼 폭 확장
 - `--status active`는 `working`의 하위 호환 별칭
 - 조합 가능: `--cwd ~/project --status waiting --days 7`
-- **정렬:** `--sort time|status|msgs|message|project` (기본 `time`, 최신순). `--reverse`로
-  방향 반전. `status`는 working→waiting→idle→ended→done 순; `message`는 첫 사용자
+- **정렬:** `--sort time|status|device|msgs|message|project` (기본 `time`, 최신순). `--reverse`로
+  방향 반전. `status`는 working→waiting→idle→ended→done 순; `device`는
+  장비별로 묶어 이름순(별칭, 없으면 호스트 이름)으로 놓고 `?` 행은 방향과 관계없이 맨 아래에 둠; `message`는 첫 사용자
   메시지 텍스트 기준 오름차순; 동점은 항상 최신순으로 깨짐. 명시적 `--sort`는
   일회성이고, `--sort` 없으면 저장된 TUI 정렬 설정을 사용.
   정렬은 `--limit` **이전**에 적용되어 선택된 순서의 상위 N개를 자름.
@@ -557,7 +558,7 @@ fzf 스타일 필터, 상태 글리프, 모달, 액션 키를 갖춘 curses 선�
 | **`a`** / **`A`** | 에이전트 뷰 순환: `all → claude → codex → chatgpt` (`A`는 역방향). `all`이 아닐 때 헤더에 `⚙codex` 표시. 저장되며 `ast list --agent`와 공유. |
 | **`m`** / **`M`** | 기기 뷰 순환: `all → local → 다른 맥` (`M`은 역방향). `all`이 아닐 때 헤더에 `⌂mbp`(숨긴 `?` 행이 있으면 `?N` 추가) 표시. 저장되며 `ast list --device`와 공유. 다른 맥 세션의 DEVICE 칸은 강조 표시된다. |
 | **`i`** / **`I`** | 자동 재스캔 간격 팝업 (Off / 5 / 10 / 30 / 60 / 120초; 기본 ON 10초, `state.json`에 저장; 세션이 **새로** `!` 대기로 전이 시 `curses.beep()` + 고정 TUI 토스트 — macOS 데스크톱 알림 없음). 1.18 이전에는 `a` 키였음. |
-| **`s`** | 정렬 컬럼 순환 (화면 컬럼 순서대로): `status → time → msgs → message → project` (해당 컬럼의 자연 방향으로 리셋). 헤더에 `sort:<col>▼/▲` 표시 + 활성 컬럼 하이라이트. 저장됨. |
+| **`s`** | 정렬 컬럼 순환 (화면 컬럼 순서대로): `status → device → time → msgs → message → project` (해당 컬럼의 자연 방향으로 리셋). 헤더에 `sort:<col>▼/▲` 표시 + 활성 컬럼 하이라이트. 저장됨. |
 | **`S`** | 현재 정렬 방향 반전. 저장됨. |
 | **`f`** | 생성 주체 필터 순환: `all → user → agent`. `user`는 터미널에서 시작한 세션(agent-view `bg` 잡 포함), `agent`는 SDK가 생성한 세션(보안 리뷰 훅, `claude -p`, 각종 도구). 헤더에 `👤user` / `🤖agent` 표시. 저장되며 `ast list --origin`과 공유. |
 | **`F`** | 생성 주체 필터를 역방향으로 순환 (`all → agent → user`). 저장됨. |
@@ -954,7 +955,7 @@ ast relocate <id> ~/project/actual-folder -y
 - **#** 번호 컬럼 + **ST** 글리프 컬럼 + **AGENT** 컬럼 + **PROJECT** 컬럼을 매 행에 표시
 - **멀티 에이전트:** Codex CLI 세션과 ChatGPT 데스크톱 앱 대화를 Claude 세션과 나란히 목록·검색·조회·내보내기·재개·상태 추적 (`--agent`, TUI `a`)
 - **`done`**, **`undone`**, **`live`**, **`export`**, **`bg`** / **`jobs`** / **`stop`** / **`logs`** (agent-view 백그라운드 세션), **`install-hook`** / **`uninstall-hook`** / **`prompt-hook`** / **`status-hook`** 서브커맨드
-- `ast list --sort time|status|msgs|message|project [--reverse]` 컬럼 정렬
+- `ast list --sort time|status|device|msgs|message|project [--reverse]` 컬럼 정렬
 - `ast list --origin all|user|agent` (및 `ast search --origin`) — SDK가 생성한 세션을 숨기거나, 그것만 보기
 - TUI 키: `D/d/Ctrl-D` (done 토글) · `H/h` (숨김 토글) · `C/c` (cwd-only) · `R/r/Ctrl-R` (rescan) · `e/E` (내보내기) · `o/O` (폴더 열기) · `a/A` (에이전트 뷰) · `i/I` (자동 재스캔) · `s`/`S` (컬럼 정렬) · `f`/`F` (생성 주체 필터) · `t/T` (테마) · `Ctrl-A` (전체 마크) · `?` (도움말) · `v/V` (미리보기)
 - 백그라운드/agent-view 행: `[bg]`/`[exec]`/`[bg ⎇branch]`/`[bg ∙]`/`[PR #N]` 배지, `*` 핀 마커, `Enter`는 attach(포크 아님)

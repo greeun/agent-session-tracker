@@ -142,7 +142,7 @@ ast done <id>                 # mark a session as done
 ast done --filter "text" -y   # bulk done every session matching text (TUI Ctrl-A+d)
 ast export <id>               # write transcript to ./<id>.md
 ast stats                     # counts, top projects, status breakdown
-ast list --sort msgs          # sort by a column (time|status|msgs|message|project; --reverse flips)
+ast list --sort msgs          # sort by a column (time|status|device|msgs|message|project; --reverse flips)
 ast list --origin user        # only sessions you started (--origin agent = SDK-spawned)
 ast list --agent chatgpt      # one agent's sessions (all|claude|codex|chatgpt; TUI `a` cycles)
 ast jobs                      # agent-view background sessions (claude --bg)
@@ -247,7 +247,7 @@ chatgpt.com (web or mobile) have no rollout on disk and are not listed.
 ```bash
 ast list [--limit 30] [--cwd PREFIX] [--days N]
          [--status working|waiting|idle|ended|done|active]
-         [--sort time|status|msgs|message|project] [--reverse]
+         [--sort time|status|device|msgs|message|project] [--reverse]
          [--origin all|user|agent] [--agent all|claude|codex|chatgpt]
          [--device NAME|local|?|all] [--json]
 ```
@@ -265,8 +265,9 @@ agent-session-tracker v1.7.2
 - Row numbers start at 1; column auto-expands for 1000+ sessions.
 - `--status active` is a backward-compatibility alias for `working`.
 - Combinable: `--cwd ~/project --status waiting --days 7`.
-- **Sort:** `--sort time|status|msgs|message|project` (default `time`, newest-first).
+- **Sort:** `--sort time|status|device|msgs|message|project` (default `time`, newest-first).
   `--reverse` flips direction. `status` orders working→waiting→idle→ended→done;
+  `device` groups by machine (alias, else host name, A→Z) with `?` rows last in either direction;
   `message` orders by the first user message text (A→Z); ties always break by
   recency. An explicit `--sort` is a one-off; with no
   `--sort` the saved TUI sort preference is used. Sort runs **before** `--limit`,
@@ -616,7 +617,7 @@ A curses picker with fzf-style filter, status glyphs, modals, and action keys. *
 | **`a`** / **`A`** | Cycle the agent view: `all → claude → codex → chatgpt` (`A` backwards). Header shows `⚙codex` when not `all`. Persisted, shared with `ast list --agent`. |
 | **`m`** / **`M`** | Cycle the device view: `all → local → other Macs` (`M` backwards). Header shows `⌂mbp` (plus `?N` for hidden unknown rows) when not `all`. Persisted, shared with `ast list --device`. Another Mac's DEVICE cell is highlighted. |
 | **`i`** / **`I`** | Auto-rescan interval popup (Off / 5 / 10 / 30 / 60 / 120s; default ON 10s, persisted in `state.json`; `curses.beep()` + a sticky TUI toast when a session newly enters `!` waiting — no macOS desktop notification). Was `a` before 1.18. |
-| **`s`** | Cycle sort column in on-screen column order: `status → time → msgs → message → project` (resets to the column's natural direction). Header shows `sort:<col>▼/▲` and highlights the active column. Persisted. |
+| **`s`** | Cycle sort column in on-screen column order: `status → device → time → msgs → message → project` (resets to the column's natural direction). Header shows `sort:<col>▼/▲` and highlights the active column. Persisted. |
 | **`S`** | Reverse the current sort direction. Persisted. |
 | **`f`** | Cycle origin filter: `all → user → agent`. `user` = started from a terminal (agent-view `bg` jobs included); `agent` = SDK-spawned (security-review hooks, `claude -p`, tooling). Header shows `👤user` / `🤖agent`. Persisted, shared with `ast list --origin`. |
 | **`F`** | Cycle the origin filter backwards (`all → agent → user`). Persisted. |
@@ -957,7 +958,7 @@ to `~/.claude/projects`).
 - **#** row-number column + **ST** glyph column + **AGENT** column + **PROJECT** column on every row
 - **Multi-agent:** Codex CLI sessions and ChatGPT desktop app conversations listed, searched, shown, exported, resumed and status-tracked next to Claude's (`--agent`, TUI `a`)
 - **`done`**, **`undone`**, **`live`**, **`export`**, **`bg`** / **`jobs`** / **`stop`** / **`logs`** (agent-view background sessions), **`install-hook`** / **`uninstall-hook`** / **`prompt-hook`** / **`status-hook`** subcommands
-- `ast list --sort time|status|msgs|message|project [--reverse]` column sort
+- `ast list --sort time|status|device|msgs|message|project [--reverse]` column sort
 - `ast list --origin all|user|agent` (and `ast search --origin`) — hide SDK-spawned sessions, or show only those
 - TUI keys: `D/d/Ctrl-D` (toggle done) · `H/h` (hide done) · `C/c` (cwd-only) · `R/r/Ctrl-R` (rescan) · `e/E` (export) · `o/O` (open folder) · `a/A` (agent view) · `i/I` (auto-rescan) · `s`/`S` (column sort) · `f`/`F` (origin filter) · `t/T` (theme) · `Ctrl-A` (mark all) · `?` (help) · `v/V` (preview; `←/→` prev/next session inside it)
 - Background/agent-view rows: `[bg]`/`[exec]`/`[bg ⎇branch]`/`[bg ∙]`/`[PR #N]` badges, `*` pin marker, `Enter` attaches (not forks)

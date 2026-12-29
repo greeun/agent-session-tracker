@@ -89,12 +89,14 @@ All shell out through `_run_claude(argv)` (isolated for testing).
 
 `sort_sessions(sessions, ctx, sort_key, reverse)` (~line 1578) is the shared
 sorter for both `ast list` and the TUI. Sortable columns: `SORT_KEYS =
-("status","time","msgs","project")` — also the TUI `s`-cycle order. `_SORT_DEFAULT_DESC` gives each column a
-natural direction (time/msgs descending, status/project ascending). Ties break
+("status","device","time","msgs","message","project")` — also the TUI `s`-cycle order. `_SORT_DEFAULT_DESC` gives each column a
+natural direction (time/msgs descending, the rest ascending). Ties break
 by `last_ts` descending — the function pre-sorts by recency and relies on
 Python's **stable** sort so equal primary keys keep newest-first. `status` sorts
 by `_status_sort_rank()` (working→waiting→idle→ended→done, needs the
-`StatusContext` to resolve live status). The pref persists in `state.json` as
+`StatusContext` to resolve live status). `device` sorts by `_device_sort_name()`
+(alias, else the full host name — not the cut `device_label()`) and keeps `?`
+rows last in both directions. The pref persists in `state.json` as
 `{"sort": {"key", "reverse"}}` via `load_sort`/`save_sort` (~line 1604, mirrors
 `save_theme`). `cmd_list` honours an explicit `--sort` (natural dir, flipped by
 `--reverse`) as a one-off, else falls back to the saved pref; sort runs **before**
