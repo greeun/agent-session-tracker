@@ -2878,19 +2878,20 @@ def save_theme(theme: str) -> None:
 # same way the theme is, so the TUI choice sticks across runs and `ast list`
 # (without an explicit --sort) mirrors it.
 
-# Ordered to match the on-screen column layout (ST → LAST ACTIVITY → MSGS →
-# MESSAGE → PROJECT), so the `s` key cycles left-to-right across the visible
-# columns.
-SORT_KEYS = ("status", "time", "msgs", "message", "project")
+# Ordered to match the on-screen column layout (ST → DEVICE → LAST ACTIVITY →
+# MSGS → MESSAGE → PROJECT), so the `s` key cycles left-to-right across the
+# visible columns.
+SORT_KEYS = ("status", "device", "time", "msgs", "message", "project")
 SORT_LABELS = {  # compact tag rendered in the TUI header / toasts
-    "status": "status", "time": "time", "msgs": "msgs", "message": "message",
+    "status": "status", "device": "device", "time": "time", "msgs": "msgs",
+    "message": "message",
     "project": "project",
 }
 # Natural direction per column (True = descending). Time/msgs read best
-# newest-/most-first; status/message/project read best ascending (rank / A→Z).
+# newest-/most-first; the rest read best ascending (rank / A→Z).
 _SORT_DEFAULT_DESC = {
-    "time": True, "status": False, "msgs": True, "message": False,
-    "project": False,
+    "time": True, "status": False, "device": False, "msgs": True,
+    "message": False, "project": False,
 }
 
 
@@ -2902,11 +2903,20 @@ def _status_sort_rank(st: str) -> int:
         return len(STATUS_ALL)
 
 
+def _device_sort_name(session_id: str, ctx) -> str:
+    """Alias, else the full host name, lowercased; "" for an unknown device.
+    Not device_label(): its cut would interleave hosts sharing a prefix."""
+    host = device_of(session_id, ctx)
+    return (ctx.aliases.get(host) or host).lower() if host else ""
+
+
 def sort_sessions(sessions: list["SessionMeta"], ctx, sort_key: str = "time",
                   reverse: "bool | None" = None) -> list["SessionMeta"]:
     """Return a NEW list of ``sessions`` ordered by ``sort_key``.
 
-    ``ctx`` is a StatusContext — needed to resolve live status for status-sort.
+    ``ctx`` is a StatusContext — needed to resolve live status for status-sort
+    and the machine for device-sort, where ``?`` rows (ended codex
+    sessions, mostly) stay at the bottom in either direction.
     ``reverse=None`` uses the column's natural direction (``_SORT_DEFAULT_DESC``).
     Equal primary keys break by ``last_ts`` descending: Python's sort is stable,
     so pre-sorting by recency keeps newest-first within ties.
@@ -2923,6 +2933,10 @@ def sort_sessions(sessions: list["SessionMeta"], ctx, sort_key: str = "time",
         keyfn = lambda m: m.msg_count
     elif sort_key == "status":
         keyfn = lambda m: _status_sort_rank(ctx.resolve(m.session_id))
+    elif sort_key == "device":
+        named = [(_device_sort_name(m.session_id, ctx), m) for m in base]
+        known = sorted((p for p in named if p[0]), key=lambda p: p[0], reverse=reverse)
+        return [m for _, m in known] + [m for name, m in named if not name]
     elif sort_key == "message":
         keyfn = lambda m: (m.first_user_msg or "").lower()
     else:  # project
@@ -5989,7 +6003,7 @@ HELP_LINES = [
     "                         (Ctrl-H is unavailable — it aliases Backspace)",
     "  C / c                  toggle: only show sessions under the TUI launch cwd",
     "                         (prefix match on the recorded session cwd)",
-    "  s                      cycle sort column (status→time→msgs→message→project) — saved",
+    "  s                      cycle sort column (status→device→time→msgs→message→project) — saved",
     "  S                      reverse the sort direction — saved",
     "  f / F                  cycle origin filter (all→user→agent; F backwards) — saved",
     "                         user = started from a terminal (bg jobs included);",
@@ -7675,6 +7689,7 @@ def _pick_ui(stdscr, sessions_ref: list[SessionMeta], cwd_filter: str | None,
             _ts_x = num_w + 2 + status_w + 1 + agent_w + 2 + device_w + 2
             _sort_x = {
                 "status":  (num_w + 2, status_w),
+                "device":  (_ts_x - 2 - device_w, device_w),
                 "time":    (_ts_x, ts_w),
                 "msgs":    (_ts_x + ts_w + 2 + sid_w + 1, msgs_w),
                 "project": (_ts_x + ts_w + 2 + sid_w + 1
@@ -9660,7 +9675,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--cwd", type=str, default=None, help="filter by cwd prefix")
     p_list.add_argument("--days", type=int, default=None, help="only last N days")
     p_list.add_argument("--sort", choices=SORT_KEYS, default=None,
-                        help="sort column: time|status|msgs|message|project "
+                        help="sort column: time|status|device|msgs|message|project "
                              "(default: saved TUI preference)")
     p_list.add_argument("--reverse", action="store_true",
                         help="reverse the sort direction")

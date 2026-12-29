@@ -100,6 +100,42 @@ class TestSortSessions(unittest.TestCase):
         self.assertEqual(out, ["w", "a", "i", "e", "d"])
 
 
+class TestDeviceSort(unittest.TestCase):
+    def setUp(self):
+        orig = tk._host_id
+        self.addCleanup(lambda: setattr(tk, "_host_id", orig))
+        tk._host_id = lambda: "MBP-M4P"
+
+    def _ids(self, devices, *, live=(), aliases=None, reverse=None):
+        ctx = tk.StatusContext(live=set(live), done=set(), registry={}, overlay={},
+                               jobs={}, devices=devices, aliases=aliases or {})
+        rows = [_sm(sid, last=_ts(day)) for day, sid in enumerate("abcdef", 1)]
+        return "".join(s.session_id for s in tk.sort_sessions(rows, ctx, "device", reverse))
+
+    def test_groups_by_host_newest_first_within_a_group(self):
+        devs = {"a": "HB", "b": "HA", "c": "HB", "d": "HA", "e": "HB", "f": "HA"}
+        self.assertEqual(self._ids(devs), "fdbeca")
+        self.assertEqual(self._ids(devs, reverse=True), "ecafdb")
+
+    def test_unknown_rows_stay_last_in_both_directions(self):
+        devs = {"a": "HB", "b": "HA"}
+        self.assertEqual(self._ids(devs), "bafedc")
+        self.assertEqual(self._ids(devs, reverse=True), "abfedc")
+
+    def test_alias_decides_the_order(self):
+        devs = {"a": "HA", "b": "HB", "c": "HA", "d": "HB", "e": "HA", "f": "HB"}
+        self.assertEqual(self._ids(devs, aliases={"HA": "Zed", "HB": "air"}), "fdbeca")
+
+    def test_hosts_sharing_the_visible_prefix_do_not_interleave(self):
+        devs = {"a": "MBP-M4X-2", "b": "MBP-M4X-1", "c": "MBP-M4X-2",
+                "d": "MBP-M4X-1", "e": "MBP-M4X-2", "f": "MBP-M4X-1"}
+        self.assertEqual(self._ids(devs), "fdbeca")
+
+    def test_live_session_counts_as_this_machine(self):
+        devs = {s: "AAA" for s in "abcde"} | {"f": "AAA"}
+        self.assertEqual(self._ids(devs, live={"f"}), "edcbaf")
+
+
 class TestStatusSortRank(unittest.TestCase):
     def test_rank_is_status_all_order(self):
         ranks = [tk._status_sort_rank(g) for g in tk.STATUS_ALL]
@@ -112,11 +148,11 @@ class TestStatusSortRank(unittest.TestCase):
 
 class TestSortDefaults(unittest.TestCase):
     def test_keys_and_natural_directions(self):
-        # Cycle order mirrors the on-screen column layout (ST → LAST ACTIVITY →
+        # Cycle order mirrors the on-screen column layout (ST → DEVICE → LAST ACTIVITY →
         # MSGS → MESSAGE → PROJECT), so `s` walks left-to-right across the columns.
-        self.assertEqual(tk.SORT_KEYS, ("status", "time", "msgs", "message", "project"))
+        self.assertEqual(tk.SORT_KEYS, ("status", "device", "time", "msgs", "message", "project"))
         self.assertEqual(tk._SORT_DEFAULT_DESC,
-                         {"time": True, "status": False, "msgs": True,
+                         {"time": True, "status": False, "device": False, "msgs": True,
                           "message": False, "project": False})
 
 
@@ -143,6 +179,8 @@ class TestSortPersistence(unittest.TestCase):
         self.assertEqual(tk.load_sort(), ("project", True))
         tk.save_sort("message", True)
         self.assertEqual(tk.load_sort(), ("message", True))
+        tk.save_sort("device", True)
+        self.assertEqual(tk.load_sort(), ("device", True))
 
     def test_invalid_key_coerced_to_time_on_save(self):
         tk.save_sort("bogus", True)

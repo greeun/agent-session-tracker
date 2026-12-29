@@ -60,10 +60,11 @@ def _child():
         lambda scr, target: calls.append(["orphan", target.session_id]) or ("cancel", None))
 
     # frame0: start(all)  m→local  M→all  Enter on row1(s1)  ↓  Enter on row2(s2)
-    # m→local  m→HOSTB  Esc
-    keyseq = [ord("m"), ord("M"), 10, curses.KEY_DOWN, 10, ord("m"), ord("m"), 27]
+    # m→local  m→HOSTB  m→all  s×5 (time → … → device)  S  Esc
+    keyseq = [ord("m"), ord("M"), 10, curses.KEY_DOWN, 10, ord("m"), ord("m"),
+              ord("m"), *[ord("s")] * 5, ord("S"), 27]
     idx = [0]
-    captures, views = [], []
+    captures, views, bold = [], [], []
 
     class Proxy:
         def __init__(self, w):
@@ -78,6 +79,9 @@ def _child():
                 except Exception:
                     snap.append("")
             captures.append("\n".join(snap))
+            # header-row columns drawn bold = the highlighted sort column
+            bold.append([x for x in range(self._w.getmaxyx()[1])
+                         if self._w.inch(2, x) & curses.A_BOLD])
             views.append(tr.load_device_view())
             k = keyseq[idx[0]] if idx[0] < len(keyseq) else 27
             idx[0] += 1
@@ -94,7 +98,8 @@ def _child():
         tr._pick_ui(Proxy(stdscr), sessions, None, None)
 
     curses.wrapper(run)
-    _OUT.write_text(json.dumps({"captures": captures, "views": views, "calls": calls}))
+    _OUT.write_text(json.dumps({"captures": captures, "views": views, "calls": calls,
+                                "bold": bold}))
 
 
 def _run_headless():
@@ -188,6 +193,15 @@ class TestDeviceTui(unittest.TestCase):
         self.assertIn("⌂mbp ?1", lines[0])
         self.assertTrue(any("ROWONE" in l for l in lines))
         self.assertFalse(any("ROWTWO" in l for l in lines))
+
+    def test_s_reaches_device_and_highlights_its_header(self):
+        for frame, hint in ((13, "sort:device▲"), (14, "sort:device▼")):
+            lines = self._rows(frame)
+            self.assertIn(hint, lines[0])
+            x = lines[2].index("DEVICE")
+            self.assertEqual(self.res["bold"][frame], list(range(x, x + tk.DEVICE_WIDTH)))
+            order = [l for l in lines if "ROWONE" in l or "ROWTWO" in l]
+            self.assertIn("ROWTWO", order[-1])  # the "?" row stays last
 
     def test_enter_on_other_device_asks_first(self):
         calls = self.res["calls"]

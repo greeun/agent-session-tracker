@@ -90,7 +90,7 @@ ast --tui                 # force the TUI even without a tty (same as `ast pick`
 ast --tui --hide-done     # TUI, ✓ done hidden from the start (also: ast pick --hide-done)
 ast list --status working # working|waiting|idle|ended|done (active = alias for working)
 ast list --cwd ~/p --days 7 --limit 50
-ast list --sort msgs      # sort column: time(default)|status|msgs|message|project; --reverse flips
+ast list --sort msgs      # sort column: time(default)|status|device|msgs|message|project; --reverse flips
                           #   no --sort uses the saved TUI sort pref
 ast list --origin user    # who started it: all(default)|user|agent
                           #   user  = typed in a terminal (agent-view bg jobs included)
@@ -337,8 +337,8 @@ stale `!` self-heals to `◦` to avoid a stuck state.
   default ON 10s; persisted in `state.json`; `curses.beep()` + a sticky TUI
   toast when a session **newly** enters `!` waiting — no macOS desktop
   notification).
-- **`s`** — cycle sort column (status→time→msgs→message→project, in on-screen
-  column order; resets to the column's natural direction) · **`S`** — reverse sort
+- **`s`** — cycle sort column (status→device→time→msgs→message→project, in
+  on-screen column order; `device` keeps `?` rows last in either direction; resets to the column's natural direction) · **`S`** — reverse sort
   direction. Header shows `sort:<col>▼/▲` + highlights the active column;
   persisted in `state.json`.
 - **`f`** — cycle origin filter (all→user→agent) · **`F`** — cycle backwards.
